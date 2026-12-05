@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.app.AlertDialog
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
@@ -708,7 +709,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAboutSheet() {
-        val dialog = BottomSheetDialog(this)
+        // 固定浅色主题：主页面恒为白色，抽屉不随系统深色模式变深
+        val dialog = BottomSheetDialog(this, R.style.Theme_CrossClip_AboutSheet)
         dialog.setContentView(R.layout.dialog_about)
         dialog.findViewById<TextView>(R.id.about_version)?.apply {
             text = "版本 v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})"
@@ -719,8 +721,12 @@ class MainActivity : AppCompatActivity() {
             cm.setPrimaryClip(ClipData.newPlainText("CrossClip License", "MIT License"))
             Toast.makeText(this, "MIT 许可信息已复制", Toast.LENGTH_SHORT).show()
         }
-        dialog.findViewById<TextView>(R.id.about_privacy)?.setOnClickListener {
-            Toast.makeText(this, "纯局域网点对点同步，数据不出局域网；日志仅保存在本机", Toast.LENGTH_LONG).show()
+        dialog.findViewById<TextView>(R.id.about_github)?.setOnClickListener {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/lsnu73/CrossClip")))
+            } catch (e: Exception) {
+                Toast.makeText(this, "未找到可打开链接的浏览器", Toast.LENGTH_SHORT).show()
+            }
         }
         dialog.show()
     }

@@ -1,14 +1,17 @@
 package com.crossclip.app.util
 
 import android.app.Activity
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.util.Log
 import androidx.core.content.FileProvider
+import com.crossclip.app.receiver.OpenDirChoiceReceiver
 import java.io.File
 
 /**
@@ -30,6 +33,10 @@ object SaveDirManager {
     private const val PREF_NAME = "cross_clip_config"
     private const val KEY_CUSTOM_DIR_URI = "custom_save_dir_uri"
     private const val KEY_CUSTOM_DIR_LABEL = "custom_save_dir_label"
+
+    /** 用户选定的「打开保存目录」应用（系统选择框的 EXTRA_CHOSEN_COMPONENT 广播记录） */
+    private const val KEY_OPEN_DIR_PACKAGE = "open_dir_package"
+    private const val KEY_OPEN_DIR_ACTIVITY = "open_dir_activity"
 
     /** 默认模式下的子目录名（位于系统下载目录内） */
     private const val DEFAULT_SUBDIR = "CrossClip"
@@ -260,13 +267,15 @@ object SaveDirManager {
      *     窄口径的 vnd.android.document/directory 只能匹配明确注册了目录 MIME 的少数应用；
      *  3. `grantUriPermission` 对全部能解析的应用**逐个预授权**（读写），外加 intent 上的
      *     grant flag，第三方拿到 URI 不会因权限被拒；
-     *  4. 隐式 `startActivity`，候选枚举 / 图标 / 「仅此一次/总是」全部交给系统 resolver。
+     *  4. 经系统选择框调起并**记录用户选中的应用**，下次直接调起不再询问 ——
+     *     部分 ROM 的 resolver 对 content URI 的「总是」选择不持久（用户每次点通知
+     *     都被重新询问），故由本应用记住所选组件，效果等同系统「总是」生效后的行为。
      *
      * 真实路径的来源：默认目录本来就有一个；SAF 自定义目录若在主存储上（tree 文档 ID
      * 形如 `primary:xxx`）可还原出绝对路径。还原不了（SD 卡等二级存储）则退回 SAF
      * document URI 隐式调起（授权在握，但列表口径较窄）。
      *
-     * @param forceChooser true（长按）时用系统选择框强制重选；不影响系统里已设的「总是」默认
+     * @param forceChooser true（长按）时用系统选择框强制重选，并更新记住的打开应用
      * @return 是否成功调起（false 时调用方应提示用户）
      */
     fun openDir(context: Context, forceChooser: Boolean = false): Boolean {
@@ -309,12 +318,7 @@ object SaveDirManager {
             )
         }
         grantToResolvers(context, uri, intent)
-        val toStart = if (forceChooser) {
-            Intent.createChooser(intent, "选择打开保存目录的应用")
-        } else {
-            intent
-        }
-        return startDirActivity(context, toStart, "FileProvider")
+        return launchDirIntent(context, intent, forceChooser, "FileProvider")
     }
 
     /** 照抄 open_file：把 URI 权限预先授给所有能解析的应用（grant flag 之外的再兜一层） */
@@ -353,12 +357,53 @@ object SaveDirManager {
             // 自定义目录有 SAF 持久授权在握，grant flag 转发安全（§7 #19）
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        val toStart = if (forceChooser) {
-            Intent.createChooser(intent, "选择打开保存目录的应用")
-        } else {
-            intent
+        return launchDirIntent(context, intent, forceChooser, "SAF document URI")
+    }
+
+    /**
+     * 统一调起入口：优先用记住的「打开应用」直接调起；无记录或强制重选时弹系统选择框，
+     * 并通过 EXTRA_CHOSEN_COMPONENT 广播记录本次选择（[OpenDirChoiceReceiver]）。
+     *
+     * 显式调起记住的组件是安全的：URI 要么来自本应用自己的 FileProvider、要么是已持有
+     * SAF 持久授权的目录，grant 转发不会触发 §7 #19 的「无授权加 flag 反炸」问题；
+     * 调起失败（应用被卸载等）则清除记录回退选择框。
+     */
+    private fun launchDirIntent(context: Context, intent: Intent, forceChooser: Boolean, via: String): Boolean {
+        val sp = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        if (!forceChooser) {
+            val pkg = sp.getString(KEY_OPEN_DIR_PACKAGE, null)
+            val cls = sp.getString(KEY_OPEN_DIR_ACTIVITY, null)
+            if (!pkg.isNullOrEmpty() && !cls.isNullOrEmpty()) {
+                try {
+                    intent.data?.let { uri ->
+                        context.grantUriPermission(
+                            pkg, uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        )
+                    }
+                } catch (_: Exception) {}
+                val explicit = Intent(intent).setClassName(pkg, cls)
+                if (startDirActivity(context, explicit, "$via/记住的应用")) return true
+                sp.edit().remove(KEY_OPEN_DIR_PACKAGE).remove(KEY_OPEN_DIR_ACTIVITY).apply()
+                DebugLogger.log(TAG, "记住的打开应用调起失败，清除记录回退选择框: $pkg/$cls")
+            }
         }
-        return startDirActivity(context, toStart, "SAF document URI")
+        val chooser = Intent.createChooser(intent, "选择打开保存目录的应用")
+        try {
+            // Android 12+ 要求可变的 PendingIntent 才能由系统回填 EXTRA_CHOSEN_COMPONENT
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val recordPending = PendingIntent.getBroadcast(
+                context, 2102, Intent(context, OpenDirChoiceReceiver::class.java), flags
+            )
+            chooser.putExtra(Intent.EXTRA_CHOSEN_COMPONENT, recordPending)
+        } catch (e: Exception) {
+            DebugLogger.log(TAG, "挂载选择记录广播失败(不影响本次打开): ${e.message}")
+        }
+        return startDirActivity(context, chooser, "$via/选择框")
     }
 
     private fun startDirActivity(context: Context, intent: Intent, via: String): Boolean {

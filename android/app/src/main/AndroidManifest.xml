@@ -106,6 +106,12 @@
             android:taskAffinity=""
             android:launchMode="singleInstance" />
 
+        <!-- 记录系统选择框里用户选定的「打开保存目录」应用（EXTRA_CHOSEN_COMPONENT 广播）。
+             静态注册：广播到达时发起打开的 OpenSaveDirActivity 早已结束。 -->
+        <receiver
+            android:name=".receiver.OpenDirChoiceReceiver"
+            android:exported="false" />
+
         <!-- Shizuku 服务绑定 Provider -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

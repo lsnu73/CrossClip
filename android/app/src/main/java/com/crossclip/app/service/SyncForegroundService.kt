@@ -118,6 +118,9 @@ class SyncForegroundService : Service() {
 
         const val ACTION_MANUAL_SEND = "com.crossclip.app.ACTION_MANUAL_SEND"
         const val ACTION_WATCHDOG = "com.crossclip.app.ACTION_WATCHDOG"
+
+        /** 通知栏「连接」按钮：直连最近使用的电脑（用户明确发起连接的意图） */
+        const val ACTION_CONNECT_LAST_PC = "com.crossclip.app.ACTION_CONNECT_LAST_PC"
         private const val WATCHDOG_INTERVAL_MS = 2 * 60 * 1000L
 
         /**
@@ -1361,6 +1364,31 @@ class SyncForegroundService : Service() {
     }
 
     /**
+     * 通知栏「连接」按钮入口：直连最近使用的电脑。
+     *
+     * 与「重新扫描 / 输 PIN / 选设备」同级的用户明确连接意图 —— [connectWithPin]
+     * 内部会解除 manualDisconnected 抑制，且首次尝试豁免省电门控（INV-001）。
+     * 记忆 IP 连不上（电脑离线 / IP 漂移）时退回扫描重新发现；PIN 错误(403)不重扫，
+     * 避免拿着错误 PIN 反复自动握手。
+     */
+    private fun connectToLastPc() {
+        val ip = lastSavedPcIp
+        val pin = pinCode
+        if (ip.isEmpty() || pin.isEmpty()) {
+            DebugLogger.log("SVC_ACTION", "通知栏「连接」：无历史电脑记录，转为重新扫描")
+            triggerRescan()
+            return
+        }
+        DebugLogger.log("SVC_ACTION", "通知栏「连接」：连接最近使用的电脑 $ip:$currentHttpPort")
+        connectWithPin(ip, pin, currentHttpPort) { success, statusCode, _ ->
+            if (!success && statusCode != 403) {
+                triggerRescan()
+            }
+        }
+        updateNotification(statusTextForNotification())
+    }
+
+    /**
      * 本机剪贴板变化入口（三条触发链 + 亮屏/唤醒脉冲共用）。
      *
      * 去重判定收敛为一次记录比对（见 [syncStateLock] 状态说明）：
@@ -1780,7 +1808,7 @@ class SyncForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("CrossClip 剪贴板互传")
             .setContentText(status)
             .setSmallIcon(NOTIFICATION_SMALL_ICON)
@@ -1789,7 +1817,22 @@ class SyncForegroundService : Service() {
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setOngoing(true)
             .setSilent(true)
-            .build()
+
+        // 断开态提供「连接」快捷动作：一键直连最近使用的电脑，不必进 App 重新扫描。
+        // 只在有记忆电脑（IP + PIN）时展示；配对中(-1)/已连接(1)/PIN 错误(2)不展示。
+        if (connectionState == 0 && lastSavedPcIp.isNotEmpty() && pinCode.isNotEmpty()) {
+            val connectIntent = Intent(this, SyncForegroundService::class.java)
+                .setAction(ACTION_CONNECT_LAST_PC)
+            val connectPendingIntent = PendingIntent.getService(
+                this, 4, connectIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val pcName = getSharedPreferences("cross_clip_config", MODE_PRIVATE)
+                .getString("last_pc_name", "") ?: ""
+            val label = if (pcName.isNotEmpty()) "连接 $pcName" else "连接电脑"
+            builder.addAction(NOTIFICATION_SMALL_ICON, label, connectPendingIntent)
+        }
+        return builder.build()
     }
 
     private fun updateNotification(status: String) {
@@ -1810,6 +1853,9 @@ class SyncForegroundService : Service() {
         loadPreferences()
         if (intent?.action == ACTION_MANUAL_SEND) {
             sendCurrentClipboardManual()
+        }
+        if (intent?.action == ACTION_CONNECT_LAST_PC) {
+            connectToLastPc()
         }
         return START_STICKY
     }

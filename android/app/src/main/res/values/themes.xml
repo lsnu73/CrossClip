@@ -11,4 +11,13 @@
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowNoTitle">true</item>
     </style>
+
+    <!-- 「关于」抽屉固定浅色：主页面背景是静态白色（无 values-night 资源），
+         而 DayNight 的 BottomSheetDialog 会随系统深色模式把 colorSurface 变深，
+         导致抽屉与主页面割裂。这里强制 Light 主题，深色模式下抽屉仍是白色。 -->
+    <style name="Theme.CrossClip.AboutSheet" parent="Theme.MaterialComponents.Light.BottomSheetDialog">
+        <item name="colorPrimary">@color/primary</item>
+        <item name="colorSurface">@color/surface</item>
+        <item name="colorOnSurface">@color/text_primary</item>
+    </style>
 </resources>

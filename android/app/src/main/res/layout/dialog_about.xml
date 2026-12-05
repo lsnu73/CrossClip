@@ -61,7 +61,7 @@
         android:textColor="@color/text_primary" />
 
     <TextView
-        android:id="@+id/about_privacy"
+        android:id="@+id/about_github"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:paddingStart="20dp"
@@ -69,7 +69,7 @@
         android:paddingEnd="20dp"
         android:paddingBottom="13dp"
         android:background="?attr/selectableItemBackground"
-        android:text="隐私边界 · 数据不出局域网"
+        android:text="https://github.com/lsnu73/CrossClip"
         android:textSize="15sp"
-        android:textColor="@color/text_primary" />
+        android:textColor="@color/link_blue" />
 </LinearLayout>
